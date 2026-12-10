@@ -5,6 +5,44 @@ internal import TelegramApi
 import MtProtoKit
 import EncryptionProvider
 
+/// Keeps a local text copy before a server deletion removes the cloud message. Local messages
+/// use their own generated ids, so history confirmation continues to see the server's true state.
+func preserveDeletedMessageTexts(transaction: Transaction, ids: [MessageId]) {
+    var copies: [StoreMessage] = []
+    for id in Set(ids) {
+        guard id.namespace == Namespaces.Message.Cloud,
+              let message = transaction.getMessage(id),
+              !message.text.isEmpty,
+              !message.media.contains(where: { $0 is TelegramMediaAction }),
+              !message.attributes.contains(where: { $0 is AutoremoveTimeoutMessageAttribute || $0 is AutoclearTimeoutMessageAttribute }) else {
+            continue
+        }
+        let flags: StoreMessageFlags = message.flags.contains(.Incoming) ? [.Incoming] : []
+        let attributes = message.attributes.filter { $0 is TextEntitiesMessageAttribute }
+        copies.append(StoreMessage(
+            peerId: id.peerId,
+            namespace: Namespaces.Message.Local,
+            customStableId: nil,
+            globallyUniqueId: nil,
+            groupingKey: nil,
+            threadId: message.threadId,
+            timestamp: message.timestamp,
+            flags: flags,
+            tags: [],
+            globalTags: [],
+            localTags: [],
+            forwardInfo: nil,
+            authorId: message.author?.id,
+            text: message.text + "\n\n[Удалено]",
+            attributes: attributes,
+            media: []
+        ))
+    }
+    if !copies.isEmpty {
+        let _ = transaction.addMessages(copies, location: .Random)
+    }
+}
+
 /// Messages: added (to a history, scheduled, quick replies), edited and deleted, and ephemeral replacements; what hangs
 /// off a message: polls, media and web pages, pins, views, reactions, transcriptions, extended media; drafts and
 /// delivery reports.
@@ -274,6 +312,7 @@ extension ReplayContext {
     }
     
     func applyDeleteMessagesWithGlobalIds(_ ids: [Int32]) {
+        preserveDeletedMessageTexts(transaction: transaction, ids: transaction.messageIdsForGlobalIds(ids))
         var resourceIds: [MediaResourceId] = []
         transaction.deleteMessagesWithGlobalIds(ids, forEachMedia: { media in
             addMessageMediaResourceIdsToRemove(media: media, resourceIds: &resourceIds)
@@ -285,6 +324,7 @@ extension ReplayContext {
     }
     
     func applyDeleteMessages(_ ids: [MessageId]) {
+        preserveDeletedMessageTexts(transaction: transaction, ids: ids)
         _internal_deleteMessages(transaction: transaction, mediaBox: mediaBox, ids: ids, manualAddMessageThreadStatsDifference: { id, add, remove in
             self.addMessageThreadStatsDifference(threadKey: id, remove: remove, addedMessagePeer: nil, addedMessageId: nil, isOutgoing: false)
         })

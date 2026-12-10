@@ -42,6 +42,26 @@ final class FinalStateReplayerTests: StateSyncTestCase {
         XCTAssertEqual(removed.synchronouslyIsMessageDeletedInteractively(ids: [deletedId]), [deletedId])
     }
 
+    func testReceivedDeletionKeepsOneLocalTextCopy() {
+        let peerId = self.seedUserChat(301)
+        let id = self.messageId(peerId, 10)
+        self.fixture.storeMessage(peerId: peerId, id: 10, timestamp: self.baseDate, authorId: peerId, text: "hello")
+
+        self.fixture.transaction { transaction -> Void in
+            deleteStoredMessagesAsReceivedDeletion(transaction: transaction, mediaBox: self.fixture.postbox.mediaBox, ids: [id, id])
+        }
+        let copies = self.fixture.transaction { transaction -> [String] in
+            var texts: [String] = []
+            transaction.withAllMessages(peerId: peerId, namespace: Namespaces.Message.Local) { message in
+                texts.append(message.text)
+                return true
+            }
+            return texts
+        }
+        XCTAssertNil(self.fixture.message(id))
+        XCTAssertEqual(copies, ["hello\n\n[Удалено]"])
+    }
+
     func testAVerifiedReplayOfAStaleStateIsRefusedAndTheChannelResetPolicyReplaysIt() {
         self.fixture.seedAccount(state: self.state(pts: 105))
         let channel = self.seedChannel(300, pts: 50, storedMessageId: 10)

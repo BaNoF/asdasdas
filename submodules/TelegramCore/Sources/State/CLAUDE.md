@@ -4,6 +4,11 @@ Opening a post's comments (one round trip) is `../TelegramEngine/Messages/CLAUDE
 
 ## Account state sync (`AccountStateManager`, `Sync/`)
 
+Received deletions preserve a local text-only copy before removing the cloud message
+(`preserveDeletedMessageTexts` in `Sync/StateReplay+Messages.swift`). Both replay and stored-message
+confirmation use it. Copies carry a visible deletion marker, a generated local id and the original timestamp,
+author and text entities; service messages and timed messages are excluded. This does not archive media.
+
 `AccountStateManager` and `Sync/` keep an account's Postbox in step with the server: pushed updates,
 `updates.getDifference`, channel difference and the `differenceTooLong` reset, run as one queue of operations
 (`StateOperationQueue`) on the manager's queue (the asynchronous channel resets and the notification extension's polls

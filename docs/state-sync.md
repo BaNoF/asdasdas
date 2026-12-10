@@ -1,5 +1,9 @@
 # Account state sync (TelegramCore)
 
+Received deletion replay and stored-message confirmation preserve a local text-only copy before deleting a
+previously stored cloud message. The copy has a generated local id and a visible deletion marker; it retains the
+original author, timestamp, thread and text entities. Timed and service messages are excluded. Media is not archived.
+
 State sync is how an account's local Postbox keeps up with the server. Four mechanisms feed it: pushed updates
 (`Api.Updates` from the network, or returned as an RPC result), `updates.getDifference` (the poll), channel recovery
 (`updates.getChannelDifference`, `messages.getPeerDialogs`) and the account reset that follows
