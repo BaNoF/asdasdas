@@ -92,3 +92,6 @@ submodules/TelegramApi/Tests/SwiftPMGenerated/
 /Telegram.app/
 build/accessibility/
 *.log
+
+# Downloaded source archive
+/tg-source.zip
