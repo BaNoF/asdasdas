@@ -5,32 +5,33 @@ workflows:
     max_build_duration: 120
     environment:
       xcode: "27.1"
+
     scripts:
       - name: Initialize submodules
         script: git submodule update --init --recursive
+
       - name: Install Metal Toolchain
         script: |
           set -euo pipefail
           sudo xcodebuild -downloadComponent MetalToolchain
           xcrun --find metal
 
-      - name: Build IPA
+      - name: Build unsigned IPA
         script: |
           set -euo pipefail
 
           BUILD_NUMBER="$(($(git rev-list --count HEAD) + $(cat build_number_offset)))"
 
-          python3 build-system/Make/ImportCertificates.py \
-            --path build-system/fake-codesigning/certs
-
           python3 -u build-system/Make/Make.py \
             --cacheDir="$HOME/telegram-bazel-cache" \
             build \
             --configurationPath=build-system/appstore-configuration.json \
-            --codesigningInformationPath=build-system/fake-codesigning \
+            --xcodeManagedCodesigning \
+            --disableProvisioningProfiles \
             --configuration=release_arm64 \
             --buildNumber="$BUILD_NUMBER" \
             --outputBuildArtifactsPath=build/artifacts
+
     artifacts:
       - build/artifacts/*.ipa
       - build/artifacts/*.zip
