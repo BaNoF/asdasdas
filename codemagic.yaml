@@ -8,6 +8,12 @@ workflows:
     scripts:
       - name: Initialize submodules
         script: git submodule update --init --recursive
+      - name: Install Metal Toolchain
+        script: |
+          set -euo pipefail
+          sudo xcodebuild -downloadComponent MetalToolchain
+          xcrun --find metal
+
       - name: Build IPA
         script: |
           set -euo pipefail
