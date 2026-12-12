@@ -3,6 +3,11 @@
 set -e
 set -x
 
+# Bazel's genrule PATH omits Homebrew on Apple Silicon and macOS system utilities.
+# Keep the pinned CMake provided by the genrule ahead of host tools.
+export PATH="$PATH:/opt/homebrew/bin:/usr/sbin:/sbin"
+BUILD_JOBS="$(sysctl -n hw.ncpu)"
+
 ARCH="$1"
 
 SOURCE_DIR="$2"
@@ -23,7 +28,7 @@ cd "$BUILD_DIR"
 mkdir native-build
 cd native-build
 cmake -DTD_GENERATE_SOURCE_FILES=ON ../td
-cmake --build . -- -j$(sysctl -n hw.ncpu)
+cmake --build . --parallel "$BUILD_JOBS"
 cd ..
 
 if [ "$ARCH" = "arm64" ]; then
@@ -54,4 +59,4 @@ echo "set(CMAKE_SYSTEM_PROCESSOR aarch64)" >> toolchain.cmake
 echo "set(CMAKE_C_COMPILER $(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang)" >> toolchain.cmake
 
 cmake -G"Unix Makefiles" -DCMAKE_TOOLCHAIN_FILE=toolchain.cmake -DCMAKE_OSX_SYSROOT=${IOS_SYSROOT[0]} ../td $options
-make tde2e -j$(sysctl -n hw.ncpu)
+cmake --build . --target tde2e --parallel "$BUILD_JOBS"
