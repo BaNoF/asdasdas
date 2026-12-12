@@ -1,0 +1,19 @@
+diff --git a/apple/internal/ios_rules.bzl b/apple/internal/ios_rules.bzl
+--- a/apple/internal/ios_rules.bzl
++++ b/apple/internal/ios_rules.bzl
+@@ -452,4 +452,6 @@
+-    if platform_prerequisites.platform.is_device:
++    # Unsigned archives are provisioned later by an external signing tool.
++    if (platform_prerequisites.platform.is_device and
++        "apple.skip_provisioning_profiles" not in features):
+         processor_partials.append(
+             partials.provisioning_profile_partial(
+                 actions = actions,
+@@ -1433,4 +1435,6 @@
+-    if platform_prerequisites.platform.is_device:
++    # Keep extensions consistent with an unsigned containing application.
++    if (platform_prerequisites.platform.is_device and
++        "apple.skip_provisioning_profiles" not in features):
+         processor_partials.append(
+             partials.provisioning_profile_partial(
+                 actions = actions,

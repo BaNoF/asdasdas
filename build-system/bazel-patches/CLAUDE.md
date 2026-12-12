@@ -1,6 +1,23 @@
 # Patches to external repositories
 
-`MODULE.bazel` applies the patches in this directory.
+`MODULE.bazel` applies registry patches in this directory. Codemagic applies the unsigned-device patch to the
+local rules_apple submodule after initializing submodules.
+
+## `rules-apple-unsigned-device.patch`
+
+The pinned rules_apple requires a provisioning profile for device apps and extensions even when signing is disabled.
+This patch adds the opt-in `apple.skip_provisioning_profiles` feature to `ios_application` and `ios_extension`.
+`Make.py build --disableProvisioningProfiles` passes it together with `disable_legacy_signing` and the existing
+Telegram flag that removes profile attributes. All three are needed for an unsigned device IPA with extensions.
+
+Codemagic applies the patch idempotently. For a local unsigned device build, apply it first:
+
+```sh
+git -C build-system/bazel-rules/rules_apple apply "$PWD/build-system/bazel-patches/rules-apple-unsigned-device.patch"
+```
+
+Ordinary signed builds do not enable the feature and still require profiles. Keep the patch in the parent repository;
+do not change the rules_apple submodule pointer to an unpublished commit.
 
 ## `xctestrunner-collect-test-diagnostics.patch`
 

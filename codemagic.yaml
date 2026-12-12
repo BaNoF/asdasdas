@@ -8,7 +8,21 @@ workflows:
 
     scripts:
       - name: Initialize submodules
-        script: git submodule update --init --recursive
+        script: |
+          set -euo pipefail
+          git submodule update --init --recursive
+
+      - name: Enable unsigned device bundles
+        script: |
+          set -euo pipefail
+          PATCH="$CM_BUILD_DIR/build-system/bazel-patches/rules-apple-unsigned-device.patch"
+          RULES="$CM_BUILD_DIR/build-system/bazel-rules/rules_apple"
+          if git -C "$RULES" apply --reverse --check "$PATCH" 2>/dev/null; then
+            echo "Unsigned device patch already applied"
+          else
+            git -C "$RULES" apply --check "$PATCH"
+            git -C "$RULES" apply "$PATCH"
+          fi
 
       - name: Install Metal Toolchain
         script: |
@@ -35,3 +49,7 @@ workflows:
     artifacts:
       - build/artifacts/*.ipa
       - build/artifacts/*.zip
+
+    cache:
+      cache_paths:
+        - $HOME/telegram-bazel-cache
