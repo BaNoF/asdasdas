@@ -30,6 +30,26 @@ workflows:
           sudo xcodebuild -downloadComponent MetalToolchain
           xcrun --find metal
 
+      - name: Test standalone storage
+        script: |
+          set -euo pipefail
+          swift test --package-path Swiftgram/SGAppGroupIdentifier
+
+      - name: Verify release app startup without App Groups
+        script: |
+          set -euo pipefail
+          BUILD_NUMBER="$(($(git rev-list --count HEAD) + $(cat build_number_offset)))"
+          python3 -u build-system/Make/Make.py \
+            --cacheDir="$HOME/telegram-bazel-cache" \
+            build \
+            --configurationPath=build-system/appstore-configuration.json \
+            --xcodeManagedCodesigning \
+            --disableProvisioningProfiles \
+            --configuration=release_sim_arm64 \
+            --buildNumber="$BUILD_NUMBER"
+          python3 -u build-system/Make/StandaloneLaunchCheck.py \
+            bazel-bin/Telegram/Swiftgram.ipa --output build/launch-check
+
       - name: Build unsigned IPA
         script: |
           set -euo pipefail
@@ -45,10 +65,13 @@ workflows:
             --configuration=release_arm64 \
             --buildNumber="$BUILD_NUMBER" \
             --outputBuildArtifactsPath=build/artifacts
+          python3 -u build-system/Make/StandaloneLaunchCheck.py \
+            build/artifacts/Swiftgram.ipa --device-archive-only
 
     artifacts:
       - build/artifacts/*.ipa
       - build/artifacts/*.zip
+      - build/launch-check/**
 
     cache:
       cache_paths:

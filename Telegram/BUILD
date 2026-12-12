@@ -2098,7 +2098,10 @@ ios_application(
         ":VersionInfoPlist",
         ":RequiredDeviceCapabilitiesPlist",
         ":UrlTypesInfoPlist",
-    ],
+    ] + select({
+        ":disableProvisioningProfilesSetting": [":StandaloneStorageInfoPlist"],
+        "//conditions:default": [],
+    }),
     app_icons = [ ":{}_icon".format(name) for name in composer_icon_folders ],
     alternate_icons = [
         ":{}".format(name) for name in alternate_icon_folders
@@ -2143,6 +2146,12 @@ ios_application(
         ":Lib",
     ],
     visibility = ["//visibility:public"],
+)
+
+plist_fragment(
+    name = "StandaloneStorageInfoPlist",
+    extension = "plist",
+    template = "<key>SGAllowLocalStorage</key><true/>",
 )
 
 xcodeproj(

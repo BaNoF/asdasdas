@@ -199,11 +199,11 @@ API_AVAILABLE(ios(10))
     return APP_CONFIG_IS_SIRI_ENABLED;
 }
 
-+ (NSString * _Nullable)bundleSeedId {
++ (NSString * _Nullable)defaultKeychainAccessGroup {
     NSDictionary *query = [NSDictionary dictionaryWithObjectsAndKeys:
        (__bridge NSString *)kSecClassGenericPassword, (__bridge NSString *)kSecClass,
-       @"bundleSeedID", kSecAttrAccount,
-       @"", kSecAttrService,
+       @"defaultAccessGroup", kSecAttrAccount,
+       @"org.swiftgram.signing", kSecAttrService,
        (id)kCFBooleanTrue, kSecReturnAttributes,
     nil];
     CFDictionaryRef result = nil;
@@ -211,14 +211,41 @@ API_AVAILABLE(ios(10))
     if (status == errSecItemNotFound) {
         status = SecItemAdd((__bridge CFDictionaryRef)query, (CFTypeRef *)&result);
     }
-    if (status != errSecSuccess) {
+    if (status != errSecSuccess || result == nil) {
+        if (result != nil) {
+            CFRelease(result);
+        }
         return nil;
     }
     NSString *accessGroup = [(__bridge NSDictionary *)result objectForKey:(__bridge NSString *)kSecAttrAccessGroup];
-    NSArray *components = [accessGroup componentsSeparatedByString:@"."];
-    NSString *bundleSeedID = [[components objectEnumerator] nextObject];
+    if (result != nil) {
+        CFRelease(result);
+    }
+    return accessGroup;
+}
+
++ (NSString * _Nullable)bundleSeedId {
+    NSDictionary *query = @{
+        (id)kSecClass: (id)kSecClassGenericPassword,
+        (id)kSecAttrAccount: @"bundleSeedID",
+        (id)kSecAttrService: @"",
+        (id)kSecReturnAttributes: @YES
+    };
+    CFDictionaryRef result = nil;
+    OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)query, (CFTypeRef *)&result);
+    if (status == errSecItemNotFound) {
+        status = SecItemAdd((__bridge CFDictionaryRef)query, (CFTypeRef *)&result);
+    }
+    if (status != errSecSuccess || result == nil) {
+        if (result != nil) {
+            CFRelease(result);
+        }
+        return nil;
+    }
+    NSString *accessGroup = [(__bridge NSDictionary *)result objectForKey:(__bridge NSString *)kSecAttrAccessGroup];
+    NSString *bundleSeedId = [[accessGroup componentsSeparatedByString:@"."] firstObject];
     CFRelease(result);
-    return bundleSeedID;
+    return bundleSeedId;
 }
 
 + (NSString * _Nullable)keychainAccessGroupForBaseAppBundleId:(NSString * _Nonnull)baseAppBundleId {

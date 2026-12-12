@@ -11,6 +11,7 @@ import SGAPIWebSettings
 import SGLogging
 import SGStrings
 import SGSimpleSettings
+import SGAppGroupIdentifier
 //
 import UIKit
 import SwiftSignalKit
@@ -257,6 +258,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
     private var statusBarHost: ApplicationStatusBarHost?
     private var dataImportSplash: LegacyDataImportSplash?
     private var memoryUsageOverlayView: UILabel?
+    private var launchFailureMessage: String?
     
     private let crashReportPromptDisposable = MetaDisposable()
     private var buildConfig: BuildConfig?
@@ -324,11 +326,10 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
             return existingSession
         }
         
-        let baseAppBundleId = Bundle.main.bundleIdentifier!
-        let appGroupName = "group.\(baseAppBundleId)"
-
         let configuration = URLSessionConfiguration.background(withIdentifier: identifier)
-        configuration.sharedContainerIdentifier = appGroupName
+        if let storageURL = try? sgAppStorageURL(), !sgUsesLocalStorage(storageURL) {
+            configuration.sharedContainerIdentifier = sgAppGroupIdentifier()
+        }
         configuration.isDiscretionary = false
         let session = URLSession(configuration: configuration, delegate: self, delegateQueue: .main)
         self.urlSessions.append(session)
@@ -594,13 +595,30 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         
         let baseAppBundleId = Bundle.main.bundleIdentifier!
         let appGroupName = "group.\(baseAppBundleId)"
+        let appGroupUrl: URL
+        do {
+            appGroupUrl = try sgAppStorageURL()
+        } catch {
+            self.launchFailureMessage = error.localizedDescription
+            return true
+        }
+        let usesLocalStorage = sgUsesLocalStorage(appGroupUrl)
         NSLog("[SG.Launch] Configuring passcode environment") // MARK: Swiftgram
-        try! PasscodeEnvironment.shared.configure(PasscodeConfiguration(appGroupIdentifier: appGroupName, processRole: .mainApp, biometricKeychainService: walletBiometricKeychainService), privateAccessGroup: {
-            BuildConfig.keychainAccessGroup(baseAppBundleId: baseAppBundleId)
-        })
-        NSLog("[SG.Launch] Resolving app-group container") // MARK: Swiftgram
-        let maybeAppGroupUrl = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName)
-        NSLog("[SG.Launch] App-group container resolved: \(maybeAppGroupUrl != nil)") // MARK: Swiftgram
+        do {
+            try PasscodeEnvironment.shared.configure(PasscodeConfiguration(appGroupIdentifier: appGroupName, processRole: .mainApp, biometricKeychainService: walletBiometricKeychainService, usePrivateKeychain: usesLocalStorage), privateAccessGroup: {
+                if usesLocalStorage {
+                    return BuildConfig.defaultKeychainAccessGroup()
+                }
+                return BuildConfig.keychainAccessGroup(baseAppBundleId: baseAppBundleId)
+            })
+            if usesLocalStorage {
+                _ = try PasscodeCredentialStore.shared.hasStoredCredential()
+            }
+        } catch {
+            self.launchFailureMessage = "Unable to initialize secure storage. Unlock the device and restart the app."
+            return true
+        }
+        NSLog("[SG.Launch] Storage configured; standalone: \(usesLocalStorage)")
         
         let buildConfig = BuildConfig(baseAppBundleId: baseAppBundleId)
         self.buildConfig = buildConfig
@@ -723,11 +741,6 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
             networkEngineFactory: RustNetworkEngineFactory()
         )
         
-        guard let appGroupUrl = maybeAppGroupUrl else {
-            self.mainWindow?.presentNative(UIAlertController(title: nil, message: "Error 2", preferredStyle: .alert))
-            return true
-        }
-        
         var isDebugConfiguration = false
         #if DEBUG
         isDebugConfiguration = true
@@ -752,6 +765,14 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
             rootPath = rootPathForBasePath(testDataPath)
         } else {
             rootPath = rootPathForBasePath(appGroupUrl.path)
+        }
+        // The encryption key must be persisted before opening any database.
+        // performAppGroupUpgrades creates this directory asynchronously.
+        do {
+            try FileManager.default.createDirectory(atPath: rootPath, withIntermediateDirectories: true)
+        } catch {
+            self.launchFailureMessage = "Unable to create app storage. Check the device's free space and restart the app."
+            return true
         }
         NSLog("[SG.Launch] Data root resolved; starting app-group upgrades") // MARK: Swiftgram
         if !isUITest {
@@ -1608,6 +1629,20 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
                 |> deliverOnMainQueue).start(next: { _ in
                     progressDisposable.dispose()
                     self.mainWindow.present(context.rootController, on: .root)
+                    #if targetEnvironment(simulator)
+                    if ProcessInfo.processInfo.environment["SG_TEST_LAUNCH_CHECK"] == "1" {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                            if context.rootController.view.window != nil, !context.rootController.view.bounds.isEmpty {
+                                do {
+                                    _ = try PasscodeCredentialStore.shared.hasStoredCredential()
+                                    NSLog("[SG.Launch] Standalone login UI visible")
+                                } catch {
+                                    NSLog("[SG.Launch] Standalone keychain check failed: \(error)")
+                                }
+                            }
+                        }
+                    }
+                    #endif
                 }))
             } else {
                 authContextReadyDisposable.set(nil)
@@ -1908,6 +1943,16 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
 
         self.mainWindow?.updateDeviceMetrics()
         self.window?.makeKeyAndVisible()
+
+        if let message = self.launchFailureMessage {
+            self.launchFailureMessage = nil
+            DispatchQueue.main.async {
+                let alert = UIAlertController(title: "Unable to Start", message: message, preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: "OK", style: .default))
+                self.window?.rootViewController?.present(alert, animated: false)
+            }
+            return
+        }
 
         for context in connectionOptions.urlContexts {
             let url = context.url
