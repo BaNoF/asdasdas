@@ -8,7 +8,10 @@ swift_library(
     ]),
     copts = [
         "-warnings-as-errors",
-    ],
+    ] + select({
+        "//Telegram:disableProvisioningProfilesSetting": ["-DSG_ALLOW_LOCAL_STORAGE"],
+        "//conditions:default": [],
+    }),
     deps = [
     ],
     visibility = [

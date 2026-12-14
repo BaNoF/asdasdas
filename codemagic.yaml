@@ -34,6 +34,7 @@ workflows:
         script: |
           set -euo pipefail
           swift test --package-path Swiftgram/SGAppGroupIdentifier
+          swift test --package-path Swiftgram/SGAppGroupIdentifier -c release -Xswiftc -DSG_ALLOW_LOCAL_STORAGE
 
       - name: Verify release app startup without App Groups
         script: |
@@ -67,9 +68,10 @@ workflows:
             --outputBuildArtifactsPath=build/artifacts
           python3 -u build-system/Make/StandaloneLaunchCheck.py \
             build/artifacts/Swiftgram.ipa --device-archive-only
+          mv build/artifacts/Swiftgram.ipa "build/artifacts/Swiftgram-${BUILD_NUMBER}-$(git rev-parse --short=10 HEAD).ipa"
 
     artifacts:
-      - build/artifacts/*.ipa
+      - build/artifacts/Swiftgram-*.ipa
       - build/artifacts/*.zip
       - build/launch-check/**
 

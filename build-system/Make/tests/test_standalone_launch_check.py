@@ -8,19 +8,50 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 import zipfile
+import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import StandaloneLaunchCheck as launch
 
 
+def write_png(path, width, height, pixel):
+    def chunk(kind, payload):
+        return (len(payload).to_bytes(4, 'big') + kind + payload +
+                zlib.crc32(kind + payload).to_bytes(4, 'big'))
+
+    rows = b''.join(b'\x00' + pixel * width for _ in range(height))
+    content = b'\x89PNG\r\n\x1a\n'
+    content += chunk(b'IHDR', width.to_bytes(4, 'big') + height.to_bytes(4, 'big') + b'\x08\x02\x00\x00\x00')
+    content += chunk(b'IDAT', zlib.compress(rows))
+    content += chunk(b'IEND', b'')
+    path.write_bytes(content)
+
+
+def write_rows_png(path, width, rows):
+    def chunk(kind, payload):
+        return (len(payload).to_bytes(4, 'big') + kind + payload +
+                zlib.crc32(kind + payload).to_bytes(4, 'big'))
+
+    content = b'\x89PNG\r\n\x1a\n'
+    content += chunk(b'IHDR', width.to_bytes(4, 'big') + len(rows).to_bytes(4, 'big') + b'\x08\x02\x00\x00\x00')
+    content += chunk(b'IDAT', zlib.compress(b''.join(b'\x00' + row for row in rows)))
+    content += chunk(b'IEND', b'')
+    path.write_bytes(content)
+
+
 class StandaloneLaunchCheckTests(unittest.TestCase):
-    def test_device_artifact_has_runtime_opt_in(self):
+    def test_device_artifact_requires_compiled_support_in_a_framework(self):
         with tempfile.TemporaryDirectory() as scratch:
             ipa = Path(scratch) / 'app.ipa'
             with zipfile.ZipFile(ipa, 'w') as archive:
                 archive.writestr('Payload/Swiftgram.app/Info.plist', plistlib.dumps({
                     'SGAllowLocalStorage': True, 'CFBundleSupportedPlatforms': ['iPhoneOS']
                 }))
+            with self.assertRaisesRegex(RuntimeError, 'compiled standalone storage'):
+                launch.check_device_archive(ipa)
+            with zipfile.ZipFile(ipa, 'a') as archive:
+                archive.writestr('Payload/Swiftgram.app/Frameworks/TelegramUIFramework.framework/TelegramUIFramework',
+                                 b'[SG.Launch] Standalone storage enabled for main app')
             launch.check_device_archive(ipa)
 
     def test_simulator_ipa_cannot_be_published_as_device_artifact(self):
@@ -30,6 +61,27 @@ class StandaloneLaunchCheckTests(unittest.TestCase):
     def test_missing_runtime_opt_in_fails_artifact_check(self):
         with self.assertRaisesRegex(RuntimeError, 'SGAllowLocalStorage'):
             launch.validate_bundle_info({'CFBundleSupportedPlatforms': ['iPhoneOS']}, 'iPhoneOS')
+
+    def test_black_screenshot_fails_even_with_status_bar_and_home_indicator(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            screenshot = Path(scratch) / 'black.png'
+            black = b'\x00\x00\x00' * 100
+            white = b'\xff\xff\xff' * 100
+            write_rows_png(screenshot, 100, [white] * 12 + [black] * 76 + [white] * 12)
+            with self.assertRaisesRegex(RuntimeError, 'appears blank'):
+                launch.validate_screenshot(screenshot, 'fresh')
+
+    def test_visible_login_controls_pass_screenshot_check(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            screenshot = Path(scratch) / 'login.png'
+            pixels = bytearray(b'\x00\x00\x00' * 100 * 100)
+            for y in range(40, 60):
+                for x in range(35, 65):
+                    index = (y * 100 + x) * 3
+                    pixels[index:index + 3] = b'\xff\xff\xff'
+            rows = [bytes(pixels[y * 300:(y + 1) * 300]) for y in range(100)]
+            write_rows_png(screenshot, 100, rows)
+            launch.validate_screenshot(screenshot, 'fresh')
 
     def test_selects_available_runtime_and_compatible_iphone(self):
         runtimes = {'runtimes': [
@@ -58,6 +110,19 @@ class StandaloneLaunchCheckTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, 'App exited before login'):
                     launch.launch_and_wait('test-sim', 'bundle', Path(scratch), 'fresh')
 
+    def test_startup_error_fails_immediately_and_captures_screen(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            for failure in ('Startup failed:', 'Standalone keychain check failed:'):
+                def started(*args, **kwargs):
+                    print(f'[SG.Launch] {failure} test', file=kwargs['stdout'], flush=True)
+                    return Mock()
+
+                with self.subTest(failure=failure), patch.object(launch.subprocess, 'Popen', side_effect=started), \
+                        patch.object(launch.subprocess, 'run'), patch.object(launch, 'simctl') as simctl:
+                    with self.assertRaisesRegex(RuntimeError, 'Standalone startup failed'):
+                        launch.launch_and_wait('test-sim', 'bundle', Path(scratch), 'fresh')
+                    simctl.assert_called_once_with('io', 'test-sim', 'screenshot', str(Path(scratch) / 'failure-fresh.png'))
+
     def test_first_launch_and_relaunch_use_different_storage_flags(self):
         with tempfile.TemporaryDirectory() as scratch:
             output = Path(scratch)
@@ -69,11 +134,14 @@ class StandaloneLaunchCheckTests(unittest.TestCase):
                 kwargs['stdout'].flush()
                 return process
 
-            with patch.object(launch.subprocess, 'Popen', side_effect=started) as popen, patch.object(launch.subprocess, 'run'):
+            with patch.object(launch.subprocess, 'Popen', side_effect=started) as popen, \
+                    patch.object(launch.subprocess, 'run'), patch.object(launch, 'validate_screenshot') as validate_screenshot:
                 for attempt, expected in [('fresh', '1'), ('relaunch', '0')]:
                     launch.launch_and_wait('test-sim', 'bundle', output, attempt)
                     self.assertEqual(popen.call_args.kwargs['env']['SIMCTL_CHILD_SG_TEST_LOCAL_STORAGE'], expected)
                     self.assertEqual(popen.call_args.kwargs['env']['SIMCTL_CHILD_SG_TEST_LAUNCH_CHECK'], '1')
+                    validate_screenshot.assert_called_once_with(output / f'login-{attempt}.png', attempt)
+                    validate_screenshot.reset_mock()
 
     def test_timeout_fails_and_terminates_app(self):
         with tempfile.TemporaryDirectory() as scratch:

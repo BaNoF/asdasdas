@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the unsigned release app twice on a disposable iOS simulator."""
+"""Run the standalone release app twice on a disposable iOS simulator."""
 
 import argparse
 import json
@@ -7,10 +7,12 @@ import os
 from pathlib import Path
 import plistlib
 import signal
+import struct
 import subprocess
 import tempfile
 import time
 import zipfile
+import zlib
 
 
 def simctl(*args, **kwargs):
@@ -40,6 +42,96 @@ def validate_bundle_info(info, platform):
         raise RuntimeError(f'Expected an IPA for {platform}')
 
 
+def _png_luminance_samples(path):
+    data = Path(path).read_bytes()
+    if data[:8] != b'\x89PNG\r\n\x1a\n':
+        raise RuntimeError(f'Expected a PNG screenshot: {path}')
+    width = height = bit_depth = color_type = None
+    image_data = bytearray()
+    offset = 8
+    while offset < len(data):
+        length = struct.unpack('>I', data[offset:offset + 4])[0]
+        kind = data[offset + 4:offset + 8]
+        chunk = data[offset + 8:offset + 8 + length]
+        offset += 12 + length
+        if kind == b'IHDR':
+            width, height, bit_depth, color_type, compression, filter_method, interlace = struct.unpack('>IIBBBBB', chunk)
+            if bit_depth != 8 or compression != 0 or filter_method != 0 or interlace != 0:
+                raise RuntimeError(f'Unsupported PNG screenshot format: {path}')
+            if color_type not in (0, 2, 4, 6):
+                raise RuntimeError(f'Unsupported PNG screenshot color type: {color_type}')
+        elif kind == b'IDAT':
+            image_data.extend(chunk)
+        elif kind == b'IEND':
+            break
+    if width is None or height is None:
+        raise RuntimeError(f'PNG screenshot has no header: {path}')
+    channels = {0: 1, 2: 3, 4: 2, 6: 4}[color_type]
+    stride = width * channels
+    decoded = zlib.decompress(bytes(image_data))
+    if len(decoded) != height * (stride + 1):
+        raise RuntimeError(f'PNG screenshot data is truncated: {path}')
+    x_start = width // 20
+    x_end = width - x_start
+    y_start = height * 12 // 100
+    y_end = height * 88 // 100
+    step = max(1, min(width, height) // 360)
+    previous = bytearray(stride)
+    samples = []
+    cursor = 0
+    for y in range(height):
+        filter_type = decoded[cursor]
+        cursor += 1
+        row = bytearray(decoded[cursor:cursor + stride])
+        cursor += stride
+        for index in range(stride):
+            left = row[index - channels] if index >= channels else 0
+            above = previous[index]
+            above_left = previous[index - channels] if index >= channels else 0
+            if filter_type == 1:
+                row[index] = (row[index] + left) & 0xff
+            elif filter_type == 2:
+                row[index] = (row[index] + above) & 0xff
+            elif filter_type == 3:
+                row[index] = (row[index] + ((left + above) // 2)) & 0xff
+            elif filter_type == 4:
+                estimate = left + above - above_left
+                left_distance = abs(estimate - left)
+                above_distance = abs(estimate - above)
+                diagonal_distance = abs(estimate - above_left)
+                predictor = left if left_distance <= above_distance and left_distance <= diagonal_distance else above if above_distance <= diagonal_distance else above_left
+                row[index] = (row[index] + predictor) & 0xff
+            elif filter_type != 0:
+                raise RuntimeError(f'Unsupported PNG filter: {filter_type}')
+        if y_start <= y < y_end and y % step == 0:
+            for x in range(x_start, x_end, step):
+                pixel = x * channels
+                if color_type == 0:
+                    luminance = row[pixel]
+                elif color_type == 2:
+                    luminance = (299 * row[pixel] + 587 * row[pixel + 1] + 114 * row[pixel + 2]) // 1000
+                elif color_type == 4:
+                    luminance = row[pixel]
+                else:
+                    alpha = row[pixel + 3]
+                    luminance = (299 * row[pixel] + 587 * row[pixel + 1] + 114 * row[pixel + 2]) * alpha // 255000
+                samples.append(luminance)
+        previous = row
+    return samples
+
+
+def validate_screenshot(path, attempt):
+    samples = _png_luminance_samples(path)
+    if not samples:
+        raise RuntimeError(f'No app-content pixels were sampled in {path}')
+    minimum = min(samples)
+    maximum = max(samples)
+    mean = sum(samples) / len(samples)
+    variance = sum((value - mean) ** 2 for value in samples) / len(samples)
+    if maximum <= 12 or maximum - minimum <= 12 or variance <= 24:
+        raise RuntimeError(f'Login screenshot for {attempt} appears blank in the app content region: {path}')
+
+
 def check_device_archive(ipa):
     with zipfile.ZipFile(ipa) as archive:
         plists = [name for name in archive.namelist()
@@ -47,8 +139,16 @@ def check_device_archive(ipa):
         if len(plists) != 1:
             raise RuntimeError('Expected one main app Info.plist')
         info = plistlib.loads(archive.read(plists[0]))
-    validate_bundle_info(info, 'iPhoneOS')
-    print('Device IPA: standalone storage enabled; device platform verified')
+        validate_bundle_info(info, 'iPhoneOS')
+        app = Path(plists[0]).parent
+        marker = b'[SG.Launch] Standalone storage enabled for main app'
+        for framework in ('TelegramCoreFramework', 'TelegramUIFramework'):
+            binary = f'{app}/Frameworks/{framework}.framework/{framework}'
+            if binary in archive.namelist() and marker in archive.read(binary):
+                break
+        else:
+            raise RuntimeError('Device IPA is missing compiled standalone storage support')
+    print('Device IPA: standalone storage code and device platform verified')
 
 
 def launch_and_wait(udid, bundle_id, output, attempt):
@@ -62,11 +162,16 @@ def launch_and_wait(udid, bundle_id, output, attempt):
             deadline = time.monotonic() + 90
             while time.monotonic() < deadline:
                 text = log_path.read_text(errors='replace')
-                if '[SG.Launch] Standalone login UI visible' in text:
-                    simctl('io', udid, 'screenshot', str(output / f'login-{attempt}.png'))
-                    return
+                if '[SG.Launch] Startup failed:' in text or '[SG.Launch] Standalone keychain check failed:' in text:
+                    simctl('io', udid, 'screenshot', str(output / f'failure-{attempt}.png'))
+                    raise RuntimeError(f'Standalone startup failed; see {log_path}')
                 if process.poll() is not None:
                     raise RuntimeError(f'App exited before login was visible; see {log_path}')
+                if '[SG.Launch] Standalone login UI visible' in text:
+                    screenshot = output / f'login-{attempt}.png'
+                    simctl('io', udid, 'screenshot', str(screenshot))
+                    validate_screenshot(screenshot, attempt)
+                    return
                 time.sleep(0.25)
             simctl('io', udid, 'screenshot', str(output / f'timeout-{attempt}.png'))
             raise RuntimeError(f'Login was not visible within 90 seconds; see {log_path}')

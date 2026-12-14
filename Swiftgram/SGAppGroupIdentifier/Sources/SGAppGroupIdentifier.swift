@@ -30,28 +30,42 @@ public func sgAppGroupIdentifier() -> String {
     return result
 }
 
-// Only unsigned builds opt into standalone storage. Extensions must never open
-// a separate account database when their shared container is unavailable.
+func sgAllowsLocalStorage(bundlePath: String) -> Bool {
+    #if SG_ALLOW_LOCAL_STORAGE
+    guard bundlePath.hasSuffix(".app") else {
+        return false
+    }
+    NSLog("[SG.Launch] Standalone storage enabled for main app")
+    return true
+    #else
+    return false
+    #endif
+}
+
+private let allowsLocalStorage = sgAllowsLocalStorage(bundlePath: Bundle.main.bundlePath)
+
 public func sgAppStorageURL() throws -> URL {
     let fileManager = FileManager.default
-    let isExtension = Bundle.main.bundlePath.hasSuffix(".appex")
-    let allowsLocalStorage = Bundle.main.object(forInfoDictionaryKey: "SGAllowLocalStorage") as? Bool == true && !isExtension
     let localURL = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent("Swiftgram", isDirectory: true)
-    #if targetEnvironment(simulator)
-    let forceLocalStorage = allowsLocalStorage && ProcessInfo.processInfo.environment["SG_TEST_LOCAL_STORAGE"] == "1"
-    #else
-    let forceLocalStorage = false
-    #endif
 
-    return try sgResolveAppStorageURL(allowLocalStorage: allowsLocalStorage, localURL: localURL, forceLocalStorage: forceLocalStorage, sharedURL: {
-        fileManager.containerURL(forSecurityApplicationGroupIdentifier: sgAppGroupIdentifier())
+    return try sgResolveAppStorageURL(allowLocalStorage: allowsLocalStorage, localURL: localURL, sharedURL: {
+        #if targetEnvironment(simulator)
+        if allowsLocalStorage && ProcessInfo.processInfo.environment["SG_TEST_LOCAL_STORAGE"] == "1" {
+            return nil
+        }
+        #endif
+        #if canImport(Darwin)
+        return fileManager.containerURL(forSecurityApplicationGroupIdentifier: sgAppGroupIdentifier())
+        #else
+        return nil
+        #endif
     }, fileManager: fileManager)
 }
 
-func sgResolveAppStorageURL(allowLocalStorage: Bool, localURL: URL?, forceLocalStorage: Bool = false, sharedURL: () -> URL?, fileManager: FileManager = .default) throws -> URL {
+func sgResolveAppStorageURL(allowLocalStorage: Bool, localURL: URL?, sharedURL: () -> URL?, fileManager: FileManager = .default) throws -> URL {
     // Keep the chosen database across launches even if a later signature gains
     // App Groups. Silently changing containers would look like a lost account.
-    if allowLocalStorage, let localURL, forceLocalStorage || fileManager.fileExists(atPath: localURL.path) {
+    if allowLocalStorage, let localURL, fileManager.fileExists(atPath: localURL.path) {
         try fileManager.createDirectory(at: localURL, withIntermediateDirectories: true)
         return localURL
     }
@@ -74,7 +88,10 @@ public func sgUsesLocalStorage(_ url: URL) -> Bool {
 }
 
 public func sgSharedUserDefaults() -> UserDefaults? {
-    if let storageURL = try? sgAppStorageURL(), sgUsesLocalStorage(storageURL) {
+    guard let storageURL = try? sgAppStorageURL() else {
+        return nil
+    }
+    if sgUsesLocalStorage(storageURL) {
         return .standard
     }
     return UserDefaults(suiteName: sgAppGroupIdentifier())

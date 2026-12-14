@@ -42,6 +42,7 @@ class BazelCommandLine:
         self.additional_args = None
         self.build_number = None
         self.configuration_args = None
+        self.is_simulator = False
         self.split_submodules = False
         self.custom_target = None
         self.continue_on_error = False
@@ -155,6 +156,7 @@ class BazelCommandLine:
     #
 
     def set_configuration(self, configuration):
+        self.is_simulator = configuration in ('debug_sim_arm64', 'release_sim_arm64')
         if configuration == 'debug_arm64':
             self.configuration_args = [
                 # bazel debug build configuration
@@ -318,8 +320,9 @@ class BazelCommandLine:
             combined_arguments += [
                 '--//Telegram:disableProvisioningProfiles',
                 '--features=apple.skip_provisioning_profiles',
-                '--features=disable_legacy_signing',
             ]
+            if not self.is_simulator:
+                combined_arguments.append('--features=disable_legacy_signing')
 
         combined_arguments += self.common_args
         combined_arguments += self.common_build_args

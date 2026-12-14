@@ -108,6 +108,7 @@ config_setting(
     flag_values = {
         ":disableProvisioningProfiles": "True",
     },
+    visibility = ["//Swiftgram/SGAppGroupIdentifier:__pkg__"],
 )
 
 bool_flag(

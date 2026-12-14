@@ -37,7 +37,11 @@ class UnsignedBuildTests(unittest.TestCase):
         self.assertNotIn('--features=apple.skip_provisioning_profiles', args)
         self.assertNotIn('--features=disable_legacy_signing', args)
 
-    def test_unsigned_simulator_keeps_simulator_architecture(self):
-        args = self.build_command('debug_sim_arm64', unsigned=True)
-        self.assertIn('--ios_multi_cpus=sim_arm64', args)
-        self.assertIn('--features=disable_legacy_signing', args)
+    def test_simulator_keeps_ad_hoc_signing_without_profiles(self):
+        for configuration in ('debug_sim_arm64', 'release_sim_arm64'):
+            with self.subTest(configuration=configuration):
+                args = self.build_command(configuration, unsigned=True)
+                self.assertIn('--ios_multi_cpus=sim_arm64', args)
+                self.assertIn('--//Telegram:disableProvisioningProfiles', args)
+                self.assertIn('--features=apple.skip_provisioning_profiles', args)
+                self.assertNotIn('--features=disable_legacy_signing', args)

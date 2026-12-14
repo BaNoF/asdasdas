@@ -258,7 +258,13 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
     private var statusBarHost: ApplicationStatusBarHost?
     private var dataImportSplash: LegacyDataImportSplash?
     private var memoryUsageOverlayView: UILabel?
-    private var launchFailureMessage: String?
+    private var launchFailureMessage: String? {
+        didSet {
+            if let message = self.launchFailureMessage {
+                NSLog("[SG.Launch] Startup failed: %@", message)
+            }
+        }
+    }
     
     private let crashReportPromptDisposable = MetaDisposable()
     private var buildConfig: BuildConfig?
@@ -593,13 +599,16 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         
         let appVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "unknown"
         
-        let baseAppBundleId = Bundle.main.bundleIdentifier!
-        let appGroupName = "group.\(baseAppBundleId)"
+        guard let baseAppBundleId = Bundle.main.bundleIdentifier, !baseAppBundleId.isEmpty else {
+            self.launchFailureMessage = "Missing app identifier. Check the signed app's bundle identifier."
+            return true
+        }
+        let appGroupName = sgAppGroupIdentifier()
         let appGroupUrl: URL
         do {
             appGroupUrl = try sgAppStorageURL()
         } catch {
-            self.launchFailureMessage = error.localizedDescription
+            self.launchFailureMessage = "Unable to open app storage. Check the signing profile and available space, then restart the app."
             return true
         }
         let usesLocalStorage = sgUsesLocalStorage(appGroupUrl)
@@ -814,13 +823,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         NSLog("[SG.Launch] Storage write test: \(writeAbilityTestSuccess); free bytes: \(sgFreeBytes?.int64Value ?? -1)")
         //
         if !writeAbilityTestSuccess {
-            let alertController = UIAlertController(title: nil, message: "The device does not have sufficient free space.", preferredStyle: .alert)
-            alertController.addAction(UIAlertAction(title: "OK", style: .default, handler: { _ in
-                preconditionFailure()
-            }))
-            self.window?.makeKeyAndVisible() // MARK: Swiftgram
-            self.mainWindow?.presentNative(alertController)
-            
+            self.launchFailureMessage = "Unable to write temporary files. Check the device's free space and restart the app."
             return true
         }
         
@@ -1632,7 +1635,10 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
                     #if targetEnvironment(simulator)
                     if ProcessInfo.processInfo.environment["SG_TEST_LAUNCH_CHECK"] == "1" {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                            if context.rootController.view.window != nil, !context.rootController.view.bounds.isEmpty {
+                            if usesLocalStorage, let loginView = context.rootController.viewIfLoaded,
+                               let window = loginView.window, window === self.window,
+                               !window.isHidden, !loginView.isHidden, !loginView.bounds.isEmpty,
+                               window.bounds.intersects(loginView.convert(loginView.bounds, to: window)) {
                                 do {
                                     _ = try PasscodeCredentialStore.shared.hasStoredCredential()
                                     NSLog("[SG.Launch] Standalone login UI visible")
@@ -1921,6 +1927,30 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         self.statusBarHost?.scene = scene
         self.window?.windowScene = scene
 
+        if let message = self.launchFailureMessage, let window = self.window {
+            let controller = UIViewController()
+            controller.view.backgroundColor = .systemBackground
+            let label = UILabel()
+            label.numberOfLines = 0
+            label.textAlignment = .center
+            label.font = .preferredFont(forTextStyle: .body)
+            label.adjustsFontForContentSizeCategory = true
+            label.textColor = .label
+            let buildNumber = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
+            label.text = "Swiftgram · \(buildNumber)\n\n\(message)"
+            label.translatesAutoresizingMaskIntoConstraints = false
+            controller.view.addSubview(label)
+            let margins = controller.view.layoutMarginsGuide
+            NSLayoutConstraint.activate([
+                label.leadingAnchor.constraint(equalTo: margins.leadingAnchor),
+                label.trailingAnchor.constraint(equalTo: margins.trailingAnchor),
+                label.centerYAnchor.constraint(equalTo: margins.centerYAnchor)
+            ])
+            window.rootViewController = controller
+            window.makeKeyAndVisible()
+            return
+        }
+
         // UIKit registers a window's root view controller as that window's rotation client inside
         // -[UIWindow setRootViewController:], and only if the window already belongs to a scene. This
         // window is built in didFinishLaunching, before any scene exists, so the registration never
@@ -1943,16 +1973,6 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
 
         self.mainWindow?.updateDeviceMetrics()
         self.window?.makeKeyAndVisible()
-
-        if let message = self.launchFailureMessage {
-            self.launchFailureMessage = nil
-            DispatchQueue.main.async {
-                let alert = UIAlertController(title: "Unable to Start", message: message, preferredStyle: .alert)
-                alert.addAction(UIAlertAction(title: "OK", style: .default))
-                self.window?.rootViewController?.present(alert, animated: false)
-            }
-            return
-        }
 
         for context in connectionOptions.urlContexts {
             let url = context.url

@@ -37,12 +37,30 @@ final class StorageTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: self.localURL.path))
     }
 
-    func testForcedSimulatorPathDoesNotProbeAppGroups() throws {
-        let result = try sgResolveAppStorageURL(allowLocalStorage: true, localURL: self.localURL, forceLocalStorage: true, sharedURL: {
-            XCTFail("Forced local-storage test must not resolve an App Group")
+    func testOnlyTheUnsignedMainAppCanUsePrivateStorage() {
+        #if SG_ALLOW_LOCAL_STORAGE
+        XCTAssertTrue(sgAllowsLocalStorage(bundlePath: "/Payload/Resigned.app"))
+        #else
+        XCTAssertFalse(sgAllowsLocalStorage(bundlePath: "/Payload/Resigned.app"))
+        #endif
+        XCTAssertFalse(sgAllowsLocalStorage(bundlePath: "/Payload/Resigned.app/PlugIns/Widget.appex"))
+        XCTAssertFalse(sgAllowsLocalStorage(bundlePath: ""))
+    }
+
+    func testEstablishedLocalStorageDoesNotProbeAppGroups() throws {
+        try FileManager.default.createDirectory(at: self.localURL, withIntermediateDirectories: true)
+        let result = try sgResolveAppStorageURL(allowLocalStorage: true, localURL: self.localURL, sharedURL: {
+            XCTFail("Existing local storage must not resolve an App Group")
             return self.sharedURL
         })
         XCTAssertEqual(result, self.localURL)
+    }
+
+    func testSignedAppIgnoresPreviousStandaloneDirectory() throws {
+        try FileManager.default.createDirectory(at: self.localURL, withIntermediateDirectories: true)
+        let result = try sgResolveAppStorageURL(allowLocalStorage: false, localURL: self.localURL, sharedURL: { self.sharedURL })
+        XCTAssertEqual(result, self.sharedURL)
+        XCTAssertThrowsError(try sgResolveAppStorageURL(allowLocalStorage: false, localURL: self.localURL, sharedURL: { nil }))
     }
 
     func testUnwritableStorageDoesNotSelectAnotherDatabase() throws {
