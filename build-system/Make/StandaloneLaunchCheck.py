@@ -17,7 +17,7 @@ import zlib
 
 
 PREFERRED_SIMULATOR_DEVICE_TYPE = 'com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max'
-MINIMUM_SIMULATOR_IPHONE_GENERATION = 17
+MINIMUM_SIMULATOR_IPHONE_GENERATION = 16
 
 
 def simctl(*args, **kwargs):
@@ -42,34 +42,32 @@ def _iphone_variant_rank(device):
 
 
 def _iphone_selection_rank(device):
-    return (_iphone_generation(device), _iphone_variant_rank(device), device.get('identifier', ''))
+    return (
+        device.get('identifier') == PREFERRED_SIMULATOR_DEVICE_TYPE,
+        _iphone_generation(device),
+        _iphone_variant_rank(device),
+        device.get('identifier', ''),
+    )
 
 
-def simulator_configuration():
+def simulator_candidates():
     runtimes = json.loads(simctl('list', 'runtimes', '-j', capture_output=True, text=True).stdout)['runtimes']
     runtimes = [r for r in runtimes if r.get('isAvailable') and r['identifier'].startswith('com.apple.CoreSimulator.SimRuntime.iOS-')]
     if not runtimes:
         raise RuntimeError('No available iOS simulator runtime')
-    runtime = max(runtimes, key=lambda r: tuple(int(v) for v in r['version'].split('.')))
-    types = json.loads(simctl('list', 'devicetypes', '-j', capture_output=True, text=True).stdout)['devicetypes']
-    version = [int(v) for v in runtime['version'].split('.')]
-    runtime_version = (version[0] << 16) | (version[1] << 8) | (version[2] if len(version) > 2 else 0)
-    phones = [d for d in types if d.get('productFamily') == 'iPhone'
-              and d.get('minRuntimeVersion', 0) <= runtime_version <= d.get('maxRuntimeVersion', 0xffffffff)]
-    if not phones:
-        raise RuntimeError('No iPhone device type supports the available runtime')
+    runtimes.sort(key=lambda r: tuple(int(v) for v in r['version'].split('.')), reverse=True)
 
-    preferred = next((d for d in phones if d.get('identifier') == PREFERRED_SIMULATOR_DEVICE_TYPE), None)
-    if preferred is None:
-        modern_phones = [d for d in phones if _iphone_generation(d) >= MINIMUM_SIMULATOR_IPHONE_GENERATION]
-        if not modern_phones:
-            compatible_types = ', '.join(sorted(d.get('name') or d.get('identifier', 'unknown') for d in phones))
-            raise RuntimeError(
-                f'No iPhone {MINIMUM_SIMULATOR_IPHONE_GENERATION} or newer simulator device type supports '
-                f'iOS {runtime["version"]}; compatible iPhones: {compatible_types}'
-            )
-        preferred = max(modern_phones, key=_iphone_selection_rank)
-    return runtime['identifier'], preferred['identifier']
+    types = json.loads(simctl('list', 'devicetypes', '-j', capture_output=True, text=True).stdout)['devicetypes']
+    phones = [d for d in types if d.get('productFamily') == 'iPhone'
+              and _iphone_generation(d) >= MINIMUM_SIMULATOR_IPHONE_GENERATION]
+    if not phones:
+        raise RuntimeError(f'No iPhone {MINIMUM_SIMULATOR_IPHONE_GENERATION} or newer simulator device type is installed')
+    phones.sort(key=_iphone_selection_rank, reverse=True)
+
+    # CoreSimulator's min/max runtime metadata can claim a pairing is valid even
+    # when `simctl create` rejects it. Try the preferred device/runtime pairs in
+    # order and use CoreSimulator itself as the source of truth.
+    return [(runtime['identifier'], phone['identifier']) for runtime in runtimes for phone in phones]
 
 
 def create_simulator(runtime, device_type):
@@ -88,9 +86,28 @@ def create_simulator(runtime, device_type):
     return udid
 
 
+def create_compatible_simulator():
+    failures = []
+    for runtime, device_type in simulator_candidates():
+        try:
+            udid = create_simulator(runtime, device_type)
+            return runtime, device_type, udid
+        except RuntimeError as error:
+            error_text = str(error).casefold()
+            if 'incompatible device' not in error_text and 'code=403' not in error_text:
+                raise
+            print(f'Simulator candidate {device_type} is incompatible with {runtime}; trying the next one')
+            failures.append(f'{device_type} with {runtime}: {error}')
+
+    attempted = '\n'.join(f'  - {failure}' for failure in failures)
+    raise RuntimeError(
+        f'CoreSimulator could not create any iPhone {MINIMUM_SIMULATOR_IPHONE_GENERATION} or newer '
+        f'device/runtime pairing. Tried {len(failures)} pairings:\n{attempted}'
+    )
+
+
 def preflight_simulator():
-    runtime, device_type = simulator_configuration()
-    udid = create_simulator(runtime, device_type)
+    runtime, device_type, udid = create_compatible_simulator()
     try:
         display_name = device_type.rsplit('.', 1)[-1].replace('-', ' ')
         print(f'Simulator preflight passed: {display_name} can be created with {runtime}')
@@ -269,8 +286,7 @@ def check(ipa, output):
                     magic = file.read(4)
                 if magic in (b'\xcf\xfa\xed\xfe', b'\xca\xfe\xba\xbe'):
                     path.chmod(path.stat().st_mode | 0o111)
-        runtime, device_type = simulator_configuration()
-        udid = create_simulator(runtime, device_type)
+        runtime, device_type, udid = create_compatible_simulator()
         recording = None
         record_log = None
         try:

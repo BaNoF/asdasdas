@@ -39,7 +39,7 @@ workflows:
       - name: Verify release app startup without App Groups
         script: |
           set -euo pipefail
-          # Fail fast if the required simulator runtime/device type cannot be created.
+          # Probe modern simulator/runtime pairs before the long Bazel build.
           python3 -u build-system/Make/StandaloneLaunchCheck.py --preflight-simulator
           BUILD_NUMBER="$(($(git rev-list --count HEAD) + $(cat build_number_offset)))"
           python3 -u build-system/Make/Make.py \
