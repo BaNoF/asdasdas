@@ -83,19 +83,68 @@ class StandaloneLaunchCheckTests(unittest.TestCase):
             write_rows_png(screenshot, 100, rows)
             launch.validate_screenshot(screenshot, 'fresh')
 
-    def test_selects_available_runtime_and_compatible_iphone(self):
+    def test_prefers_iphone_17_pro_max_over_legacy_type(self):
         runtimes = {'runtimes': [
             {'isAvailable': False, 'identifier': 'com.apple.CoreSimulator.SimRuntime.iOS-28-0', 'version': '28.0'},
             {'isAvailable': True, 'identifier': 'com.apple.CoreSimulator.SimRuntime.iOS-27-1', 'version': '27.1'},
             {'isAvailable': True, 'identifier': 'com.apple.CoreSimulator.SimRuntime.iOS-26-5', 'version': '26.5'},
         ]}
         types = {'devicetypes': [
-            {'productFamily': 'iPhone', 'identifier': 'compatible', 'minRuntimeVersion': 27 << 16},
-            {'productFamily': 'iPhone', 'identifier': 'too-new', 'minRuntimeVersion': 28 << 16},
+            {'name': 'iPhone 17 Pro Max', 'productFamily': 'iPhone',
+             'identifier': launch.PREFERRED_SIMULATOR_DEVICE_TYPE, 'minRuntimeVersion': 27 << 16},
+            {'name': 'iPhone 18 Pro Max', 'productFamily': 'iPhone',
+             'identifier': 'com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro-Max', 'minRuntimeVersion': 27 << 16},
+            {'name': 'iPhone 11', 'productFamily': 'iPhone',
+             'identifier': 'com.apple.CoreSimulator.SimDeviceType.iPhone-11'},
+            {'name': 'iPhone 19 Pro Max', 'productFamily': 'iPhone',
+             'identifier': 'too-new', 'minRuntimeVersion': 28 << 16},
             {'productFamily': 'iPad', 'identifier': 'ipad'},
         ]}
         with patch.object(launch, 'simctl', side_effect=[Mock(stdout=json.dumps(runtimes)), Mock(stdout=json.dumps(types))]):
-            self.assertEqual(launch.simulator_configuration(), ('com.apple.CoreSimulator.SimRuntime.iOS-27-1', 'compatible'))
+            self.assertEqual(
+                launch.simulator_configuration(),
+                ('com.apple.CoreSimulator.SimRuntime.iOS-27-1', launch.PREFERRED_SIMULATOR_DEVICE_TYPE),
+            )
+
+    def test_falls_back_to_newest_compatible_modern_iphone(self):
+        runtimes = {'runtimes': [
+            {'isAvailable': True, 'identifier': 'com.apple.CoreSimulator.SimRuntime.iOS-27-1', 'version': '27.1'},
+        ]}
+        types = {'devicetypes': [
+            {'name': 'iPhone 16 Pro Max', 'productFamily': 'iPhone',
+             'identifier': 'com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro-Max', 'minRuntimeVersion': 27 << 16},
+            {'name': 'iPhone 18 Pro Max', 'productFamily': 'iPhone',
+             'identifier': 'com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro-Max', 'minRuntimeVersion': 27 << 16},
+            {'name': 'iPhone 11', 'productFamily': 'iPhone',
+             'identifier': 'com.apple.CoreSimulator.SimDeviceType.iPhone-11'},
+        ]}
+        with patch.object(launch, 'simctl', side_effect=[Mock(stdout=json.dumps(runtimes)), Mock(stdout=json.dumps(types))]):
+            self.assertEqual(
+                launch.simulator_configuration(),
+                ('com.apple.CoreSimulator.SimRuntime.iOS-27-1', 'com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro-Max'),
+            )
+
+    def test_does_not_fall_back_to_iphone_11(self):
+        runtimes = {'runtimes': [
+            {'isAvailable': True, 'identifier': 'com.apple.CoreSimulator.SimRuntime.iOS-27-1', 'version': '27.1'},
+        ]}
+        types = {'devicetypes': [
+            {'name': 'iPhone 11', 'productFamily': 'iPhone',
+             'identifier': 'com.apple.CoreSimulator.SimDeviceType.iPhone-11'},
+        ]}
+        with patch.object(launch, 'simctl', side_effect=[Mock(stdout=json.dumps(runtimes)), Mock(stdout=json.dumps(types))]):
+            with self.assertRaisesRegex(RuntimeError, 'No iPhone 17 or newer'):
+                launch.simulator_configuration()
+
+    def test_simulator_preflight_creates_and_deletes_selected_device(self):
+        runtime = 'com.apple.CoreSimulator.SimRuntime.iOS-27-1'
+        device_type = launch.PREFERRED_SIMULATOR_DEVICE_TYPE
+        with patch.object(launch, 'simulator_configuration', return_value=(runtime, device_type)), \
+                patch.object(launch, 'create_simulator', return_value='simulator-udid') as create, \
+                patch.object(launch.subprocess, 'run') as run:
+            launch.preflight_simulator()
+            create.assert_called_once_with(runtime, device_type)
+            run.assert_called_once_with(['xcrun', 'simctl', 'delete', 'simulator-udid'], check=False)
 
     def test_missing_runtime_fails_instead_of_skipping(self):
         with patch.object(launch, 'simctl', return_value=Mock(stdout='{"runtimes": []}')):

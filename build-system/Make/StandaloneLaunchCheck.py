@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import signal
 import struct
 import subprocess
@@ -15,8 +16,33 @@ import zipfile
 import zlib
 
 
+PREFERRED_SIMULATOR_DEVICE_TYPE = 'com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max'
+MINIMUM_SIMULATOR_IPHONE_GENERATION = 17
+
+
 def simctl(*args, **kwargs):
     return subprocess.run(['xcrun', 'simctl', *args], check=True, **kwargs)
+
+
+def _iphone_generation(device):
+    identity = f"{device.get('name', '')} {device.get('identifier', '')}"
+    match = re.search(r'\biPhone[\s-]?(\d+)\b', identity, re.IGNORECASE)
+    return int(match.group(1)) if match else -1
+
+
+def _iphone_variant_rank(device):
+    identity = f"{device.get('name', '')} {device.get('identifier', '')}".casefold().replace('-', ' ')
+    if 'pro max' in identity:
+        return 3
+    if re.search(r'\bpro\b', identity):
+        return 2
+    if re.search(r'\bplus\b', identity):
+        return 1
+    return 0
+
+
+def _iphone_selection_rank(device):
+    return (_iphone_generation(device), _iphone_variant_rank(device), device.get('identifier', ''))
 
 
 def simulator_configuration():
@@ -32,7 +58,44 @@ def simulator_configuration():
               and d.get('minRuntimeVersion', 0) <= runtime_version <= d.get('maxRuntimeVersion', 0xffffffff)]
     if not phones:
         raise RuntimeError('No iPhone device type supports the available runtime')
-    return runtime['identifier'], phones[-1]['identifier']
+
+    preferred = next((d for d in phones if d.get('identifier') == PREFERRED_SIMULATOR_DEVICE_TYPE), None)
+    if preferred is None:
+        modern_phones = [d for d in phones if _iphone_generation(d) >= MINIMUM_SIMULATOR_IPHONE_GENERATION]
+        if not modern_phones:
+            compatible_types = ', '.join(sorted(d.get('name') or d.get('identifier', 'unknown') for d in phones))
+            raise RuntimeError(
+                f'No iPhone {MINIMUM_SIMULATOR_IPHONE_GENERATION} or newer simulator device type supports '
+                f'iOS {runtime["version"]}; compatible iPhones: {compatible_types}'
+            )
+        preferred = max(modern_phones, key=_iphone_selection_rank)
+    return runtime['identifier'], preferred['identifier']
+
+
+def create_simulator(runtime, device_type):
+    try:
+        result = simctl('create', 'Swiftgram standalone launch check', device_type, runtime,
+                        capture_output=True, text=True)
+    except subprocess.CalledProcessError as error:
+        details = (error.stderr or error.stdout or '').strip()
+        message = f'Could not create {device_type} simulator with {runtime}'
+        if details:
+            message += f': {details}'
+        raise RuntimeError(message) from error
+    udid = result.stdout.strip()
+    if not udid:
+        raise RuntimeError(f'xcrun simctl create returned no device identifier for {device_type} with {runtime}')
+    return udid
+
+
+def preflight_simulator():
+    runtime, device_type = simulator_configuration()
+    udid = create_simulator(runtime, device_type)
+    try:
+        display_name = device_type.rsplit('.', 1)[-1].replace('-', ' ')
+        print(f'Simulator preflight passed: {display_name} can be created with {runtime}')
+    finally:
+        subprocess.run(['xcrun', 'simctl', 'delete', udid], check=False)
 
 
 def validate_bundle_info(info, platform):
@@ -207,7 +270,7 @@ def check(ipa, output):
                 if magic in (b'\xcf\xfa\xed\xfe', b'\xca\xfe\xba\xbe'):
                     path.chmod(path.stat().st_mode | 0o111)
         runtime, device_type = simulator_configuration()
-        udid = simctl('create', 'Swiftgram standalone launch check', device_type, runtime, capture_output=True, text=True).stdout.strip()
+        udid = create_simulator(runtime, device_type)
         recording = None
         record_log = None
         try:
@@ -252,11 +315,20 @@ def check(ipa, output):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('ipa', type=Path)
+    parser.add_argument('ipa', type=Path, nargs='?')
     parser.add_argument('--output', type=Path)
     parser.add_argument('--device-archive-only', action='store_true')
+    parser.add_argument('--preflight-simulator', action='store_true')
     args = parser.parse_args()
-    if args.device_archive_only:
+    if args.preflight_simulator:
+        if args.ipa is not None or args.output is not None or args.device_archive_only:
+            parser.error('--preflight-simulator cannot be combined with IPA-check options')
+        preflight_simulator()
+    elif args.ipa is None:
+        parser.error('ipa is required unless --preflight-simulator is used')
+    elif args.device_archive_only:
+        if args.output is not None:
+            parser.error('--output cannot be combined with --device-archive-only')
         check_device_archive(args.ipa.resolve())
     elif args.output is None:
         parser.error('--output is required for a simulator launch check')
